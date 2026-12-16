@@ -1,4 +1,5 @@
 #include "cpu_extraction.hpp"
+#include "tree_cost.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -38,7 +39,13 @@ template<bool Parallel, class T> bool lower(T& value, T candidate) {
   }
 }
 
-template<bool Parallel>
+template<bool Capped>
+inline double sum_cost(double a, double b) {
+  if constexpr (Capped) return add_tree_cost(a, b);
+  else return a + b;
+}
+
+template<bool Parallel, bool Capped = false>
 void relax_tree(const CpuGraph& g, int threads, CpuTree& result) {
   const size_t n = g.cost.size();
   const uint64_t missing = std::numeric_limits<uint64_t>::max();
@@ -61,7 +68,7 @@ void relax_tree(const CpuGraph& g, int threads, CpuTree& result) {
         // Nonnegative costs make this an exact lower bound, including leaves.
         if (cost >= bound) continue;
         for (uint32_t k = g.child_ptr[u]; k < g.child_ptr[u + 1] && cost < bound; ++k)
-          cost += load<Parallel>(result.class_cost[g.children[k]]);
+          cost = sum_cost<Capped>(cost, load<Parallel>(result.class_cost[g.children[k]]));
         if (lower<Parallel>(result.class_cost[c], cost)) {
           changed = 1;
           if constexpr (!Parallel) result.best[c] = u;
@@ -72,7 +79,7 @@ void relax_tree(const CpuGraph& g, int threads, CpuTree& result) {
     for (size_t u = 0; u < n; ++u) {
       double cost = g.cost[u];
       for (uint32_t k = g.child_ptr[u]; k < g.child_ptr[u + 1]; ++k)
-        cost += result.class_cost[g.children[k]];
+        cost = sum_cost<Capped>(cost, result.class_cost[g.children[k]]);
       result.node_cost[u] = cost;
     }
     #pragma omp single
@@ -267,15 +274,27 @@ CpuTree cpu_tree(const CpuGraph& g, int threads) {
   result.node_cost.assign(n, infinity);
   result.best.assign(classes, absent);
   result.selected.assign(n, 0);
-  if (threads > 1 && n >= 2048) relax_tree<true>(g,threads,result);
+  const bool parallel = threads > 1 && n >= 2048;
+  if (parallel) relax_tree<true>(g,threads,result);
   else relax_tree<false>(g,1,result);
+  // Match the GPU path: keep ordinary witnesses when all roots are available.
+  // Otherwise resume from the converged class costs. The capped pass rebuilds
+  // node costs and ranks so ties at the limit still have acyclic witnesses.
+  if (std::any_of(g.roots.begin(), g.roots.end(),
+                  [&](uint32_t c) { return result.best[c] == absent; })) {
+    if (parallel) relax_tree<true,true>(g,threads,result);
+    else relax_tree<false,true>(g,1,result);
+  }
   std::vector<uint32_t> queue;
   auto add_class = [&](uint32_t c) {
     if (result.best[c] == absent) throw std::runtime_error("Root dependency has no finite extraction");
     const uint32_t u = result.best[c];
     if (!result.selected[u]) { result.selected[u] = 1; queue.push_back(u); }
   };
-  for (uint32_t c : g.roots) { result.tree_cost += result.class_cost[c]; add_class(c); }
+  for (uint32_t c : g.roots) {
+    result.tree_cost = add_tree_cost(result.tree_cost, result.class_cost[c]);
+    add_class(c);
+  }
   for (size_t i = 0; i < queue.size(); ++i) {
     const uint32_t u = queue[i];
     result.dag_cost += g.cost[u];

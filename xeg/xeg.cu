@@ -1,5 +1,6 @@
 #include "gpu_common.cuh"
 #include "cuopt_solver.hpp"
+#include "tree_cost.hpp"
 
 #include <cuda/atomic>
 
@@ -2403,6 +2404,7 @@ nlohmann::json XEG::run_cpu(int threads, double time_limit, int solver_workers, 
     {"threads",threads}, {"solver_workers",solver_workers}, {"time_limit_s",time_limit},
     {"deterministic_limit",deterministic_limit},
     {"tree_ms",tree_ms}, {"dag_ms",dag_ms}, {"tree_cost",tree.tree_cost},
+    {"tree_cost_at_limit",tree.tree_cost == xeg::tree_cost_limit},
     {"validation_ms",std::chrono::duration<double,std::milli>(validation_end-dag_end).count()},
     {"tree_dag_cost",tree.dag_cost}, {"tree_iterations",tree.iterations},
     {"dag_iterations",dag.iterations}, {"proposals",dag.proposals},

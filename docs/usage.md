@@ -95,9 +95,18 @@ provide a writable run directory. Memory logging has not been made optional.
 | `profile_matched` (GPU CLI) | Whether automatic/explicit selection found a listed design; false means common defaults |
 | `solution.objective` | Final returned cost, including every selected node |
 | `solution.source` | `solver` or `tree_fallback` |
+| `tree_cost` | Sum of root tree costs, counting shared children once per use and capped at the largest finite `double` |
+| `tree_cost_at_limit` | True when the reported tree cost equals that cap. Larger tree costs tie at the cap, so the seed may depend on which witness was found first. |
+| `tree_dag_cost` | Cost of the seed with each selected node counted once. The tree cost cap does not apply to this cost or to `solution.objective`. |
 | `solver.status` | Solver outcome; `OPTIMAL` applies within the constructed candidate space |
 | `tree_ms`, `dag_ms` | Separate construction times in milliseconds, excluding parsing and solving |
 | `cpu_pipeline_ms` / `gpu_pipeline_ms` | Pipeline time after input parsing, including checks and solving |
+
+CPU and GPU first compute ordinary tree costs. If every root has a witness,
+they keep those costs and choices, even if an unused class overflowed.
+Otherwise they resume with capped sums of finite child costs. A missing
+child still prevents a node from serving as a witness. The sum across
+roots is capped in either case.
 
 CPU DAG timing includes candidate cleanup. GPU `tree_ms`/`dag_ms` are native
 CUDA-event timings; setup, seed checks, and post-DAG cleanup are reported

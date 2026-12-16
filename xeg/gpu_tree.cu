@@ -1,5 +1,7 @@
 #include "gpu_common.cuh"
+#include "tree_cost.hpp"
 #include <cstring>
+#include <type_traits>
 
 // =========================== GPU functions =========================== //
 
@@ -9,6 +11,7 @@
 // it, two successful cost updates can publish their representatives in reverse
 // order. Nonnegative costs plus strict improvement give acyclic witnesses even
 // when zero costs or floating-point rounding make dependency costs tie.
+template<bool Recover>
 __global__ void _gpu_tree_construction_kernel(
   uint32_t num_nodes, const float* costs, const uint32_t* node_class,
   const uint32_t* children, const uint32_t* child_ptr,
@@ -19,10 +22,15 @@ __global__ void _gpu_tree_construction_kernel(
   const uint32_t c = node_class[u];
   cuda::atomic_ref<double, cuda::thread_scope_device> own_cost(class_cost[c]);
   const double bound = own_cost.load(cuda::memory_order_relaxed);
+  if constexpr (Recover) {
+    if (bound <= xeg::tree_cost_limit) return;
+  }
   double candidate = costs[u];
   for (uint32_t k = child_ptr[u]; k < child_ptr[u + 1] && candidate < bound; ++k) {
     cuda::atomic_ref<double, cuda::thread_scope_device> child_cost(class_cost[children[k]]);
-    candidate += child_cost.load(cuda::memory_order_relaxed);
+    const double child = child_cost.load(cuda::memory_order_relaxed);
+    if constexpr (Recover) candidate = xeg::add_tree_cost(candidate, child);
+    else candidate += child;
   }
   cuda::atomic_ref<uint32_t, cuda::thread_scope_device> gate(locks[c]);
   while (candidate < own_cost.load(cuda::memory_order_relaxed)) {
@@ -50,7 +58,7 @@ __global__ void _get_tree_cost(
 {
   *tree_ret = 0.0; // init
   for (uint32_t r = 0; r < size; r++) {
-    *tree_ret += cost_of_ecls[root_eclass_id[r]];
+    *tree_ret = xeg::add_tree_cost(*tree_ret, cost_of_ecls[root_eclass_id[r]]);
   }
 }
 
@@ -142,7 +150,6 @@ std::pair<double, double> XEG::_gpu_tree_construction()
   });
 
   // GPU relaxation
-  uint32_t h_update = 1u;
   std::vector<double> cost_of_ecls;
   cost_of_ecls.resize(_num_ecls, std::numeric_limits<double>::infinity());
   cudaMalloc(&dvc_ende_cost, _ende_cost.size()*sizeof(float));
@@ -171,23 +178,27 @@ std::pair<double, double> XEG::_gpu_tree_construction()
   cudaEventRecord(startGPU);
 
   blocks = (_num_ende + kGpuThreads - 1) / kGpuThreads;
-  while (h_update) {
-    h_update = 0u;
-    CUDA_CHECK(cudaMemsetAsync(_dvc_update, 0, sizeof(h_update)));
-    _gpu_tree_construction_kernel<<<blocks, kGpuThreads>>>(
-      _num_ende, dvc_ende_cost, dvc_ende_class, dvc_ende_child, dvc_ende_child_ptr,
-      _dvc_update, dvc_cost_of_ecls, _dvc_best_ende_of_ecls, _dvc_tree_locks);
-    cudaCheckErrors("_gpu_tree_construction_kernel failed");
-    CUDA_CHECK(_gpu_copy_control(&h_update, _dvc_update, sizeof(h_update)));
-  }
+  auto relax = [&](auto recover) {
+    uint32_t h_update;
+    do {
+      CUDA_CHECK(cudaMemsetAsync(_dvc_update, 0, sizeof(h_update)));
+      _gpu_tree_construction_kernel<decltype(recover)::value><<<blocks, kGpuThreads>>>(
+        _num_ende, dvc_ende_cost, dvc_ende_class, dvc_ende_child, dvc_ende_child_ptr,
+        _dvc_update, dvc_cost_of_ecls, _dvc_best_ende_of_ecls, _dvc_tree_locks);
+      cudaCheckErrors("_gpu_tree_construction_kernel failed");
+      CUDA_CHECK(_gpu_copy_control(&h_update, _dvc_update, sizeof(h_update)));
+    } while (h_update);
+    _get_tree_cost<<<1, 1>>>(_root_eclass_id.size(), dvc_cost_of_ecls, _dvc_root_eclass_id, dvc_tree_ret);
+    double total;
+    CUDA_CHECK(_gpu_copy_control(&total, dvc_tree_ret, sizeof(total)));
+    return total;
+  };
 
-  // Get the best tree cost on GPU
-  _get_tree_cost<<<1, 1>>>(_root_eclass_id.size(), dvc_cost_of_ecls, _dvc_root_eclass_id, dvc_tree_ret);
-
-  // Get best tree cost
-  double tree_ret = 0.0;
-  _gpu_copy_control(&tree_ret, dvc_tree_ret, 1*sizeof(double));
-
+  // Keep the original relaxation and witnesses when all roots are available.
+  // At its fixed point, any still unresolved class either needs an overflowing
+  // sum or has no witness. Resume from that state with finite sums capped.
+  double tree_ret = relax(std::false_type{});
+  if (!std::isfinite(tree_ret)) tree_ret = relax(std::true_type{});
   if (!std::isfinite(tree_ret))
     throw std::runtime_error("GPU tree has no finite witness for every root");
 

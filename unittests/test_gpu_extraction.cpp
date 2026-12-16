@@ -1,6 +1,8 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
 #include <xeg/XEG.hpp>
+#include <filesystem>
+#include <unistd.h>
 
 static std::string fixture(const char* name) {
   return std::string(XEG_TEST_DATA_DIR)+"/"+name+".json";
@@ -22,6 +24,43 @@ TEST_CASE("GPU tree retains legal witnesses at zero and rounded costs") {
     }
   }
 }
+TEST_CASE("GPU tree distinguishes overflow from missing witnesses") {
+  // A repeated child doubles its tree cost but only contributes once to the DAG.
+  nlohmann::json input;
+  auto& nodes = input["nodes"];
+  nodes["0"] = {{"op","x"},{"eclass",0},{"cost",0},{"children",nlohmann::json::array()}};
+  for (int i = 1; i <= 1100; ++i)
+    nodes[std::to_string(i)] = {{"op","f"},{"eclass",i},{"cost",1},{"children",{i-1,i-1}}};
+  // Two productive alternatives tie at the limit. A self-loop must never win.
+  nodes["alternative"] = {{"op","g"},{"eclass",1100},{"cost",1},{"children",{1099}}};
+  nodes["self"] = {{"op","g"},{"eclass",1100},{"cost",0},{"children",{1100}}};
+  nodes["cycle"] = {{"op","g"},{"eclass",1101},{"cost",0},{"children",{1023,1023,1101}}};
+  const auto path = std::filesystem::temp_directory_path() /
+      ("xeg_tree_cost_" + std::to_string(getpid()) + ".json");
+  XEG graph;
+  auto read = [&](std::vector<int> roots) {
+    input["root_eclasses"] = roots;
+    { std::ofstream out(path); out << input; DOCTEST_REQUIRE(out.good()); }
+    graph.read(path.string());
+    std::filesystem::remove(path);
+  };
+  read({1023});
+  auto result = graph.run_gpu(0);
+  DOCTEST_CHECK(result["tree_cost"] == std::ldexp(1.0,1023));
+  DOCTEST_CHECK(result["tree_cost_at_limit"] == false);
+  for (int depth : {1023,1024,1100}) {
+    if (depth == 1023) read({1023,1023});
+    else read({depth});
+    result = graph.run_gpu(30,DagKernel::Block,64,512,1);
+    DOCTEST_CHECK(result["tree_cost_at_limit"] == true);
+    DOCTEST_CHECK(result["tree_cost"] == std::numeric_limits<double>::max());
+    DOCTEST_CHECK(result["tree_dag_cost"] == depth);
+    DOCTEST_CHECK(result["solution"]["objective"] == depth);
+  }
+  read({1100,1101});
+  DOCTEST_CHECK_THROWS_WITH(graph.run_gpu(0),"GPU tree has no finite witness for every root");
+}
+
 TEST_CASE("GPU CP-SAT shares checked model and fallback with CPU") {
   XEG graph; graph.read(fixture("cpu_shared_choice"));
   for (const auto kernel : {DagKernel::Thread,DagKernel::Warp,DagKernel::Block}) {
