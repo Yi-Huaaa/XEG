@@ -102,6 +102,12 @@ provide a writable run directory. Memory logging has not been made optional.
 | `tree_ms`, `dag_ms` | Separate construction times in milliseconds, excluding parsing and solving |
 | `cpu_pipeline_ms` / `gpu_pipeline_ms` | Pipeline time after input parsing, including checks and solving |
 
+CPU and GPU first compute ordinary tree costs. If every root has a witness,
+they keep those costs and choices, even if an unused class overflowed.
+Otherwise they resume with capped sums of finite child costs. A missing
+child still prevents a node from serving as a witness. The sum across
+roots is capped in either case.
+
 CPU DAG timing includes candidate cleanup. GPU `tree_ms`/`dag_ms` are native
 CUDA-event timings; setup, seed checks, and post-DAG cleanup are reported
 separately. These phase timers are not interchangeable with overall runtime.

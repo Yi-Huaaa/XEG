@@ -114,8 +114,12 @@ TEST_CASE("overflowing tree costs preserve witnesses in serial and parallel") {
   g.finish();
   const double limit=std::numeric_limits<double>::max();
   for (int threads : {1,4}) {
-    g.roots={2200};
+    g.roots={2046};
     auto t=xeg::cpu_tree(g.view(),threads);
+    CHECK(t.dag_cost==2045);
+    CHECK(t.best[2200]==UINT32_MAX);
+    g.roots={2200};
+    t=xeg::cpu_tree(g.view(),threads);
     CHECK(t.class_cost[2046]==std::ldexp(1.0,1023));
     CHECK(t.class_cost[2048]==limit);
     CHECK(t.node_cost[2200]==limit);
