@@ -11,9 +11,10 @@ constexpr double tree_cost_limit = std::numeric_limits<double>::max();
 __host__ __device__
 #endif
 inline double add_tree_cost(double a, double b) {
+  // Check the operands first. GCC 13 can optimize away a check for
+  // overflow after the addition inside the bounded relaxation loop.
+  if (!(a <= tree_cost_limit) || !(b <= tree_cost_limit)) return a + b;
   const double sum = a + b;
-  if (sum > tree_cost_limit && a <= tree_cost_limit && b <= tree_cost_limit)
-    return tree_cost_limit;
-  return sum;
+  return sum < tree_cost_limit ? sum : tree_cost_limit;
 }
 } // namespace xeg

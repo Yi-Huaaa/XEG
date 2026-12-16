@@ -106,8 +106,11 @@ TEST_CASE("overflowing tree costs preserve witnesses in serial and parallel") {
     g.add(c,1,{c-2,c-1});
     g.add(c+1,1,{c-2,c-1});
   }
+  // Two valid candidates tie at the limit. A cyclic tie cannot be a witness.
+  g.add(2200,1,{2199,2198});
+  const auto cycle=g.add(2200,0,{2200});
   // A saturated partial sum cannot hide a final, unproductive child.
-  g.add(2202,0,{2046,2047,2202});
+  const auto unproductive=g.add(2202,0,{2046,2047,2202});
   g.finish();
   const double limit=std::numeric_limits<double>::max();
   for (int threads : {1,4}) {
@@ -116,10 +119,12 @@ TEST_CASE("overflowing tree costs preserve witnesses in serial and parallel") {
     CHECK(t.class_cost[2046]==std::ldexp(1.0,1023));
     CHECK(t.class_cost[2048]==limit);
     CHECK(t.node_cost[2200]==limit);
+    CHECK(t.node_cost[cycle]==limit);
+    CHECK(t.best[2200]!=cycle);
     CHECK(t.tree_cost==limit);
     CHECK(t.dag_cost==2199);
     CHECK(xeg::validate_cpu_solution(g.view(),t.selected)==2199);
-    CHECK(std::isinf(t.node_cost[2202]));
+    CHECK(std::isinf(t.node_cost[unproductive]));
     CHECK(t.best[2202]==UINT32_MAX);
     g.roots={2046,2047};
     t=xeg::cpu_tree(g.view(),threads);

@@ -31,6 +31,9 @@ TEST_CASE("GPU tree distinguishes overflow from missing witnesses") {
   nodes["0"] = {{"op","x"},{"eclass",0},{"cost",0},{"children",nlohmann::json::array()}};
   for (int i = 1; i <= 1100; ++i)
     nodes[std::to_string(i)] = {{"op","f"},{"eclass",i},{"cost",1},{"children",{i-1,i-1}}};
+  // Two productive alternatives tie at the limit. A self-loop must never win.
+  nodes["alternative"] = {{"op","g"},{"eclass",1100},{"cost",1},{"children",{1099}}};
+  nodes["self"] = {{"op","g"},{"eclass",1100},{"cost",0},{"children",{1100}}};
   nodes["cycle"] = {{"op","g"},{"eclass",1101},{"cost",0},{"children",{1023,1023,1101}}};
   const auto path = std::filesystem::temp_directory_path() /
       ("xeg_tree_cost_" + std::to_string(getpid()) + ".json");
