@@ -97,6 +97,38 @@ TEST_CASE("shared children and repeated roots count once in extracted DAG") {
   auto t=xeg::cpu_tree(g.view(),1);
   CHECK(t.tree_cost==14);CHECK(t.dag_cost==5);compare(g);
 }
+TEST_CASE("overflowing tree costs preserve witnesses in serial and parallel") {
+  // Two classes per level, each using both previous classes. Each tree
+  // costs 2^level - 1. The two rails also exercise the parallel threshold.
+  Graph g;
+  g.add(0,0); g.add(1,0);
+  for (uint32_t c=2; c<=2201; c+=2) {
+    g.add(c,1,{c-2,c-1});
+    g.add(c+1,1,{c-2,c-1});
+  }
+  // A saturated partial sum cannot hide a final, unproductive child.
+  g.add(2202,0,{2046,2047,2202});
+  g.finish();
+  const double limit=std::numeric_limits<double>::max();
+  for (int threads : {1,4}) {
+    g.roots={2200};
+    auto t=xeg::cpu_tree(g.view(),threads);
+    CHECK(t.class_cost[2046]==std::ldexp(1.0,1023));
+    CHECK(t.class_cost[2048]==limit);
+    CHECK(t.node_cost[2200]==limit);
+    CHECK(t.tree_cost==limit);
+    CHECK(t.dag_cost==2199);
+    CHECK(xeg::validate_cpu_solution(g.view(),t.selected)==2199);
+    CHECK(std::isinf(t.node_cost[2202]));
+    CHECK(t.best[2202]==UINT32_MAX);
+    g.roots={2046,2047};
+    t=xeg::cpu_tree(g.view(),threads);
+    CHECK(t.tree_cost==limit);
+    CHECK(t.dag_cost==2046);
+    g.roots.push_back(2202);
+    CHECK_THROWS_AS(xeg::cpu_tree(g.view(),threads),std::runtime_error);
+  }
+}
 TEST_CASE("parallel witness recovery breaks optimal zero-cost cycles") {
   Graph g;
   // Exceed the parallel threshold while keeping every cyclic alternative

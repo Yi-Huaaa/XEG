@@ -1,4 +1,5 @@
 #include "gpu_common.cuh"
+#include "tree_cost.hpp"
 
 nlohmann::json XEG::run_gpu(double time_limit, DagKernel kernel, uint32_t threads,
                            uint32_t bitmap_bits, int solver_workers, double deterministic_limit,
@@ -135,6 +136,7 @@ nlohmann::json XEG::_run_gpu_pipeline(
     {"candidate_prune_ms",elapsed(copied,pruned)}, {"candidate_validation_ms",elapsed(pruned,checked)},
     {"postprocess_ms",elapsed(dag_end,checked)},
     {"tree_cost",costs.first}, {"tree_dag_cost",costs.second}, {"seed_valid",true},
+    {"tree_cost_at_limit",costs.first == xeg::tree_cost_limit},
     {"invalid_candidates_removed",removed}, {"candidate_acyclic",acyclic}, {"validated",true},
     {"tree_hash",hash(seed)}, {"best_hash",hash(best)}, {"filtered_hash",hash(candidates)},
     {"filtered",std::count(candidates.begin(),candidates.end(),uint8_t{1})}

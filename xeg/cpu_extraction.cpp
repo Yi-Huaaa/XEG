@@ -1,4 +1,5 @@
 #include "cpu_extraction.hpp"
+#include "tree_cost.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -61,7 +62,7 @@ void relax_tree(const CpuGraph& g, int threads, CpuTree& result) {
         // Nonnegative costs make this an exact lower bound, including leaves.
         if (cost >= bound) continue;
         for (uint32_t k = g.child_ptr[u]; k < g.child_ptr[u + 1] && cost < bound; ++k)
-          cost += load<Parallel>(result.class_cost[g.children[k]]);
+          cost = add_tree_cost(cost, load<Parallel>(result.class_cost[g.children[k]]));
         if (lower<Parallel>(result.class_cost[c], cost)) {
           changed = 1;
           if constexpr (!Parallel) result.best[c] = u;
@@ -72,7 +73,7 @@ void relax_tree(const CpuGraph& g, int threads, CpuTree& result) {
     for (size_t u = 0; u < n; ++u) {
       double cost = g.cost[u];
       for (uint32_t k = g.child_ptr[u]; k < g.child_ptr[u + 1]; ++k)
-        cost += result.class_cost[g.children[k]];
+        cost = add_tree_cost(cost, result.class_cost[g.children[k]]);
       result.node_cost[u] = cost;
     }
     #pragma omp single
@@ -275,7 +276,10 @@ CpuTree cpu_tree(const CpuGraph& g, int threads) {
     const uint32_t u = result.best[c];
     if (!result.selected[u]) { result.selected[u] = 1; queue.push_back(u); }
   };
-  for (uint32_t c : g.roots) { result.tree_cost += result.class_cost[c]; add_class(c); }
+  for (uint32_t c : g.roots) {
+    result.tree_cost = add_tree_cost(result.tree_cost, result.class_cost[c]);
+    add_class(c);
+  }
   for (size_t i = 0; i < queue.size(); ++i) {
     const uint32_t u = queue[i];
     result.dag_cost += g.cost[u];
